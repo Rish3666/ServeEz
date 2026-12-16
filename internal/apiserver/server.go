@@ -140,7 +140,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := s.store.Get(ctx, "Node", "default", req.NodeID); errors.Is(err, state.ErrNotFound) {
+	if existing, err := s.store.Get(ctx, "Node", "default", req.NodeID); errors.Is(err, state.ErrNotFound) {
 		if _, err := s.store.Create(ctx, obj); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -148,6 +148,18 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	} else if req.Capacity.CPUCores > 0 || req.Capacity.MemBytes > 0 {
+		if ns, ok := existing.Spec.(*api.NodeSpec); ok && ns != nil {
+			ns.Capacity = req.Capacity
+			if req.Provider != "" {
+				ns.Provider = req.Provider
+			}
+			if req.Runtime != "" {
+				ns.Runtime = req.Runtime
+			}
+			existing.Spec = ns
+			_, _ = s.store.Update(ctx, existing)
+		}
 	}
 	s.auditAppend(ctx, &api.AuditEntry{
 		Initiator: "node:" + req.NodeID, ActionType: "node_register", Target: req.NodeID,
@@ -366,6 +378,14 @@ func (s *Server) queueScale(ctx context.Context, act *api.Action) error {
 	wst, ok := obj.Status.(*api.WorkloadStatus)
 	if !ok || wst.AssignedNode == "" {
 		return fmt.Errorf("workload %q not yet scheduled", target)
+	}
+	if ws, ok := obj.Spec.(*api.WorkloadSpec); ok && ws != nil {
+		if act.Parameters == nil {
+			act.Parameters = map[string]any{}
+		}
+		if _, hasSpec := act.Parameters["spec"]; !hasSpec {
+			act.Parameters["spec"] = ws
+		}
 	}
 	act.Target = target
 	s.queueForNode(wst.AssignedNode, *act)

@@ -57,6 +57,11 @@ func testControl(t *testing.T) *httptest.Server {
 			"id": "act-1", "status": "queued", "message": "action queued for agent",
 		})
 	})
+	mux.HandleFunc("/v1/nodes/register", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"approved": true, "node_id": "azure-eastus-01",
+		})
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
@@ -95,6 +100,9 @@ func TestGUIServesIndex(t *testing.T) {
 	}
 	if !strings.Contains(body, "view-overview") {
 		t.Fatalf("index missing overview view")
+	}
+	if !strings.Contains(body, "connect-node-btn") || !strings.Contains(body, "connect-node-dialog") {
+		t.Fatalf("index missing connect node UI")
 	}
 }
 
@@ -172,6 +180,7 @@ func TestGUIProxiesSimulateAndExecute(t *testing.T) {
 	}{
 		{"/v1/simulate", `{"action":{"type":"scale","target":"workload:api-gateway"}}`, `"recommendation":"approve"`},
 		{"/v1/execute", `{"type":"scale","target":"workload:api-gateway","confidence":0.9}`, `"status":"queued"`},
+		{"/v1/nodes/register", `{"node_id":"azure-eastus-01","token":"demo-token","provider":"azure","runtime":"docker"}`, `"approved":true`},
 	} {
 		resp, err := http.Post(gui.URL+tc.path, "application/json", strings.NewReader(tc.body))
 		if err != nil {

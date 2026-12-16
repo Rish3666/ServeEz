@@ -359,6 +359,97 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
 .view.active { display: flex; }
 #view-cost { gap: 16px; }
 
+/* ===== Modal dialog ===== */
+.field select {
+  height: 32px;
+  background: var(--surface);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius);
+  padding: 0 10px;
+  color: var(--on-surface);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  outline: none;
+}
+.field select:focus { border-color: var(--primary); }
+
+dialog.modal {
+  margin: auto;
+  width: min(580px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  background: var(--surface-container-high);
+  color: var(--on-surface);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius);
+  padding: 0;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+}
+dialog.modal::backdrop {
+  background: rgba(10, 12, 16, 0.72);
+  backdrop-filter: blur(4px);
+}
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--outline-soft);
+}
+.modal-head p { margin-top: 4px; }
+.modal-body {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+.form-grid .field { width: 100%; }
+.cmd-box {
+  background: var(--surface);
+  border: 1px solid var(--outline);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.cmd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--outline-soft);
+  background: var(--surface-container);
+}
+.cmd-box pre {
+  margin: 0;
+  padding: 12px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--on-surface);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.modal-msg {
+  font-size: 12px;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--outline);
+  background: var(--surface);
+}
+.modal-msg.err { border-color: var(--error); color: var(--error); }
+.modal-msg.ok { border-color: var(--secondary); color: var(--secondary); }
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--outline-soft);
+}
+
 @media (max-width: 900px) {
   .sidebar { width: 64px; }
   .sidebar-brand p, .nav-item span:not(.ic), .sidebar-foot .status span { display: none; }

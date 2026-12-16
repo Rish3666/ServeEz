@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
-	"os"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -84,25 +83,6 @@ func cpuPercent() (float64, error) {
 	return clamp((load / cpu) * 100), nil
 }
 
-func readLoadAvg1m() (float64, error) {
-	if runtime.GOOS == "linux" {
-		data, err := os.ReadFile("/proc/loadavg")
-		if err != nil {
-			return 0, err
-		}
-		fields := floatFields(string(data))
-		if len(fields) == 0 {
-			return 0, errors.New("cpu load unavailable")
-		}
-		return fields[0], nil
-	}
-	raw, err := unix.SysctlRaw("vm.loadavg")
-	if err != nil {
-		return 0, err
-	}
-	return parseSysctlLoadAvg(raw)
-}
-
 // parseSysctlLoadAvg decodes BSD/Darwin `struct loadavg` (3x uint32 fixpt_t +
 // fscale) or falls back to ASCII float parsing.
 func parseSysctlLoadAvg(raw []byte) (float64, error) {
@@ -125,29 +105,6 @@ func parseSysctlLoadAvg(raw []byte) (float64, error) {
 		return 0, errors.New("cpu load unavailable")
 	}
 	return fields[0], nil
-}
-
-func memPercent() (float64, error) {
-	total, err := unix.SysctlUint64("hw.memsize")
-	if err != nil {
-		return 0, err
-	}
-	pageSize, err := unix.SysctlUint64("hw.pagesize")
-	if err != nil {
-		return 0, err
-	}
-	free, _ := unix.SysctlUint64("vm.page_free_count")
-	inactive, _ := unix.SysctlUint64("vm.page_inactive_count")
-	speculative, _ := unix.SysctlUint64("vm.page_speculative_count")
-	freeBytes := (free + inactive + speculative) * pageSize
-	if freeBytes > total {
-		freeBytes = total
-	}
-	used := total - freeBytes
-	if total == 0 {
-		return 0, errors.New("memory size unavailable")
-	}
-	return clamp((float64(used) / float64(total)) * 100), nil
 }
 
 func diskPercent(path string) (float64, error) {

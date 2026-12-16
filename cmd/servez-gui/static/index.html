@@ -106,7 +106,10 @@
     <!-- VIEW: NODES -->
     <section class="view" id="view-nodes" data-title="Nodes">
       <div class="toolbar">
-        <div class="left"><h3 class="caps" style="padding-top:2px;">All Nodes</h3></div>
+        <div class="left">
+          <button class="btn primary" id="connect-node-btn">+ Connect Node</button>
+          <h3 class="caps" style="padding-top:2px;">All Nodes</h3>
+        </div>
         <div class="right">
           <div class="filters">
             <button class="filter-chip active" data-filter="all">All</button>
@@ -258,6 +261,76 @@
 
   </main>
 </div>
+
+<dialog id="connect-node-dialog" class="modal" closedby="any" aria-labelledby="connect-node-title">
+  <form id="connect-node-form" method="dialog">
+    <div class="modal-head">
+      <div>
+        <h3 class="h-md" id="connect-node-title">Connect Node</h3>
+        <p class="b-sm muted">Register a node directly or run the generated agent command on an AWS, Azure, GCP, or bare-metal host.</p>
+      </div>
+      <button type="button" class="icon-btn" id="cn-close-btn" aria-label="Close">✕</button>
+    </div>
+
+    <div class="modal-body">
+      <div class="form-grid">
+        <div class="field">
+          <label for="cn-node-id">Node ID</label>
+          <input type="text" id="cn-node-id" placeholder="azure-eastus-01" required>
+        </div>
+        <div class="field">
+          <label for="cn-provider">Provider</label>
+          <select id="cn-provider">
+            <option value="aws">AWS</option>
+            <option value="azure">Azure</option>
+            <option value="gcp">GCP</option>
+            <option value="bare_metal">Bare Metal</option>
+            <option value="local">Local</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="cn-runtime">Runtime</label>
+          <select id="cn-runtime">
+            <option value="docker">docker</option>
+            <option value="containerd">containerd</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="cn-token">Join Token</label>
+          <input type="text" id="cn-token" placeholder="demo-token" required>
+        </div>
+        <div class="field">
+          <label for="cn-cpu">CPU Cores</label>
+          <input type="number" id="cn-cpu" value="4" min="1" step="1">
+        </div>
+        <div class="field">
+          <label for="cn-mem">Memory (GB)</label>
+          <input type="number" id="cn-mem" value="16" min="1" step="1">
+        </div>
+      </div>
+
+      <div class="field" style="width:100%;">
+        <label for="cn-control-url">Control Plane URL (for remote agent)</label>
+        <input type="text" id="cn-control-url" value="http://127.0.0.1:8443">
+      </div>
+
+      <div class="cmd-box">
+        <div class="cmd-head">
+          <span class="caps muted">Run on target VM / server</span>
+          <button type="button" class="btn ghost" id="cn-copy-btn" style="height:26px;padding:0 10px;font-size:11px;">Copy</button>
+        </div>
+        <pre id="cn-command-preview"></pre>
+      </div>
+
+      <div id="cn-status" class="modal-msg" hidden></div>
+    </div>
+
+    <div class="modal-foot">
+      <button type="button" class="btn ghost" id="cn-cancel-btn">Cancel</button>
+      <button type="submit" class="btn primary" id="cn-submit-btn">Register Node Now</button>
+    </div>
+  </form>
+</dialog>
 
 <script src="/static/app.js"></script>
 </body>

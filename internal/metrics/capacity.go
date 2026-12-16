@@ -17,7 +17,7 @@ func DetectCapacity(root string) (api.Resources, error) {
 	if cpu < 1 {
 		cpu = 1
 	}
-	mem, err := unix.SysctlUint64("hw.memsize")
+	mem, err := detectMemBytes()
 	if err != nil {
 		return api.Resources{}, err
 	}

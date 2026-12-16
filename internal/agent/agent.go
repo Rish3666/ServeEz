@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -121,12 +122,17 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 func (a *Agent) register(ctx context.Context) error {
+	capRes, capErr := metrics.DetectCapacity("/")
+	if capErr != nil {
+		a.logger.Printf("detect capacity: %v", capErr)
+	}
 	req := api.RegisterRequest{
 		NodeID:   a.cfg.NodeID,
 		Token:    a.cfg.Token,
 		Version:  a.cfg.Version,
 		Runtime:  a.cfg.Runtime,
 		Provider: a.cfg.Provider,
+		Capacity: capRes,
 	}
 	approved := false
 	var lastErr error
@@ -187,6 +193,13 @@ func (a *Agent) flushReports(ctx context.Context, sample metrics.Sample) error {
 
 func (a *Agent) sendReport(ctx context.Context, report api.NodeReport) error {
 	ack, err := a.client.Report(ctx, a.cfg.NodeID, report)
+	var httpErr *agentnet.HTTPError
+	if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+		a.logger.Printf("node %s unknown to control plane; re-registering", a.cfg.NodeID)
+		if regErr := a.register(ctx); regErr == nil {
+			ack, err = a.client.Report(ctx, a.cfg.NodeID, report)
+		}
+	}
 	if err != nil {
 		a.setState("disconnected")
 		return err

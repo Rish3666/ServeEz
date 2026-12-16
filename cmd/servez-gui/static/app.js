@@ -807,6 +807,115 @@
     });
   });
 
+  /* ---------- connect node modal ---------- */
+
+  var cnDialog = $("connect-node-dialog");
+  var cnStatus = $("cn-status");
+
+  function cnCommandText() {
+    var nodeID = ($("cn-node-id").value || "<node-id>").trim();
+    var provider = $("cn-provider").value || "aws";
+    var runtime = $("cn-runtime").value || "docker";
+    var token = ($("cn-token").value || "<join-token>").trim();
+    var ctrl = ($("cn-control-url").value || "http://127.0.0.1:8443").trim();
+    return "servez-agent --control-plane=" + ctrl +
+      " --token=" + token +
+      " --node-id=" + nodeID +
+      " --provider=" + provider +
+      " --runtime=" + runtime;
+  }
+
+  function updateCnPreview() {
+    $("cn-command-preview").textContent = cnCommandText();
+  }
+
+  function setCnStatus(cls, text) {
+    if (!text) {
+      cnStatus.hidden = true;
+      cnStatus.className = "modal-msg";
+      cnStatus.textContent = "";
+      return;
+    }
+    cnStatus.hidden = false;
+    cnStatus.className = "modal-msg " + cls;
+    cnStatus.textContent = text;
+  }
+
+  $("connect-node-btn").addEventListener("click", function () {
+    setCnStatus("", "");
+    updateCnPreview();
+    if (typeof cnDialog.showModal === "function") {
+      cnDialog.showModal();
+    } else {
+      cnDialog.setAttribute("open", "");
+    }
+    $("cn-node-id").focus();
+  });
+
+  ["cn-node-id", "cn-provider", "cn-runtime", "cn-token", "cn-control-url"].forEach(function (id) {
+    $(id).addEventListener("input", updateCnPreview);
+    $(id).addEventListener("change", updateCnPreview);
+  });
+
+  $("cn-close-btn").addEventListener("click", function () { cnDialog.close(); });
+  $("cn-cancel-btn").addEventListener("click", function () { cnDialog.close(); });
+
+  $("cn-copy-btn").addEventListener("click", function () {
+    var btn = $("cn-copy-btn");
+    var txt = cnCommandText();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(txt).then(function () {
+        btn.textContent = "Copied";
+        setTimeout(function () { btn.textContent = "Copy"; }, 1500);
+      }).catch(function () {});
+    }
+  });
+
+  $("connect-node-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var nodeID = $("cn-node-id").value.trim();
+    var token = $("cn-token").value.trim();
+    var provider = $("cn-provider").value;
+    var runtime = $("cn-runtime").value;
+    var cpuCores = Math.max(1, parseFloat($("cn-cpu").value || "4") || 4);
+    var memGB = Math.max(1, parseInt($("cn-mem").value || "16", 10) || 16);
+    if (!nodeID || !token) {
+      setCnStatus("err", "Node ID and Join Token are required.");
+      return;
+    }
+
+    var submitBtn = $("cn-submit-btn");
+    submitBtn.disabled = true;
+    setCnStatus("", "");
+
+    fetchJSON("/v1/nodes/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        node_id: nodeID,
+        token: token,
+        provider: provider,
+        runtime: runtime,
+        capacity: {
+          cpu_cores: cpuCores,
+          mem_bytes: memGB * 1024 * 1024 * 1024,
+          disk_bytes: 500 * 1024 * 1024 * 1024
+        }
+      })
+    }).then(function () {
+      setCnStatus("ok", "Node \"" + nodeID + "\" registered (" + provider + ").");
+      tick();
+      setTimeout(function () {
+        cnDialog.close();
+        $("cn-node-id").value = "";
+      }, 600);
+    }).catch(function (err) {
+      setCnStatus("err", "Registration failed: " + err.message);
+    }).finally(function () {
+      submitBtn.disabled = false;
+    });
+  });
+
   /* ---------- boot ---------- */
 
   function tick() {

@@ -252,3 +252,46 @@ func (f *fakeManager) List(ctx context.Context, workload string) ([]api.Containe
 }
 
 var _ container.Manager = (*fakeManager)(nil)
+
+func TestSendReportReRegistersOn404(t *testing.T) {
+	registered := false
+	reportAttempts := 0
+	rt := roundTripper{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/nodes/register":
+			registered = true
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"approved":true,"node_id":"node-1"}`))
+		case "/v1/nodes/node-1/report":
+			reportAttempts++
+			if !registered {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":"node not registered"}`))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})}
+	client, err := agentnet.NewWithHTTPClient("http://control.local", &http.Client{Transport: rt}, nil)
+	if err != nil {
+		t.Fatalf("client: %v", err)
+	}
+	ag := New(Config{
+		ControlPlaneURL: "http://control.local",
+		Token:           "test-token",
+		NodeID:          "node-1",
+		Runtime:         "docker",
+		Provider:        "azure",
+	}, metrics.NewCollector("/"), metrics.NewBuffer(5, 5*time.Second.Nanoseconds()), newFakeManager(), log.New(io.Discard, "", 0))
+	ag.client = client
+
+	if err := ag.sendReport(context.Background(), api.NodeReport{NodeID: "node-1", State: "healthy"}); err != nil {
+		t.Fatalf("sendReport() error = %v", err)
+	}
+	if !registered || reportAttempts != 2 {
+		t.Fatalf("registered=%v reportAttempts=%d, want true and 2", registered, reportAttempts)
+	}
+}
