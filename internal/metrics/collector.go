@@ -2,8 +2,10 @@ package metrics
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"math"
+	"os"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -71,20 +73,58 @@ func (c *Collector) Collect(ctx context.Context) (Sample, error) {
 }
 
 func cpuPercent() (float64, error) {
-	text, err := unix.Sysctl("vm.loadavg")
+	load, err := readLoadAvg1m()
 	if err != nil {
 		return 0, err
 	}
-	fields := floatFields(text)
-	if len(fields) == 0 {
-		return 0, errors.New("cpu load unavailable")
-	}
-	load := fields[0]
 	cpu := float64(runtime.NumCPU())
 	if cpu < 1 {
 		cpu = 1
 	}
 	return clamp((load / cpu) * 100), nil
+}
+
+func readLoadAvg1m() (float64, error) {
+	if runtime.GOOS == "linux" {
+		data, err := os.ReadFile("/proc/loadavg")
+		if err != nil {
+			return 0, err
+		}
+		fields := floatFields(string(data))
+		if len(fields) == 0 {
+			return 0, errors.New("cpu load unavailable")
+		}
+		return fields[0], nil
+	}
+	raw, err := unix.SysctlRaw("vm.loadavg")
+	if err != nil {
+		return 0, err
+	}
+	return parseSysctlLoadAvg(raw)
+}
+
+// parseSysctlLoadAvg decodes BSD/Darwin `struct loadavg` (3x uint32 fixpt_t +
+// fscale) or falls back to ASCII float parsing.
+func parseSysctlLoadAvg(raw []byte) (float64, error) {
+	switch {
+	case len(raw) >= 24:
+		ldavg0 := binary.LittleEndian.Uint32(raw[0:4])
+		fscale := binary.LittleEndian.Uint64(raw[16:24])
+		if fscale > 0 && fscale <= 1<<20 {
+			return float64(ldavg0) / float64(fscale), nil
+		}
+	case len(raw) == 16:
+		ldavg0 := binary.LittleEndian.Uint32(raw[0:4])
+		fscale := binary.LittleEndian.Uint32(raw[12:16])
+		if fscale > 0 && fscale <= 1<<20 {
+			return float64(ldavg0) / float64(fscale), nil
+		}
+	}
+	fields := floatFields(string(raw))
+	if len(fields) == 0 {
+		return 0, errors.New("cpu load unavailable")
+	}
+	return fields[0], nil
 }
 
 func memPercent() (float64, error) {

@@ -109,8 +109,12 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (a *App) handleKey(m tea.KeyMsg) tea.Cmd {
 	switch m.String() {
-	case "ctrl+c", "q":
+	case "ctrl+c":
 		return tea.Quit
+	case "q":
+		if len(a.panels) == 0 || a.panels[a.focused].Title() != "Chat" {
+			return tea.Quit
+		}
 	case "tab", "shift+tab":
 		if len(a.panels) == 0 {
 			return nil

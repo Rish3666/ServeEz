@@ -1,5 +1,5 @@
 /* ServeEz GUI — single-page dashboard.
-   Polls the control plane via the /v1/* proxy, renders the five views
+   Polls the control plane via the /v1/* proxy, renders the six views
    (Overview, Nodes, Workloads, Cost, Alerts, AI Control). Dependency-free. */
 
 (function () {
@@ -9,6 +9,8 @@
   var state = { objects: [], nodes: [], workloads: [], audit: [] };
   var activeView = "overview";
   var lastCost = null;
+  var searchQuery = "";
+  var proposedAction = null;
 
   /* ---------- helpers ---------- */
 
@@ -31,7 +33,7 @@
 
   function fmtNet(b) {
     if (!b) return "0 B/s";
-    if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(0) + " MB/s";
+    if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + " MB/s";
     return Math.round(b / 1024) + " KB/s";
   }
 
@@ -46,22 +48,59 @@
     return Math.floor(s / 86400) + "d ago";
   }
 
+  function nodeName(n) { return n.name || n.Name || "unknown"; }
+  function nodeSpec(n) { return n.spec || n.Spec || {}; }
+  function nodeStatus(n) { return n.status || n.Status || {}; }
+  function nodeUsage(st) { return st.resources || st.Resources || {}; }
+  function nodeCapacity(sp) { return sp.capacity || sp.Capacity || {}; }
+
+  function nodeMemUsed(us, cap) {
+    if (us.mem_used_bytes != null) return us.mem_used_bytes;
+    if (us.MemUsedBytes != null) return us.MemUsedBytes;
+    var total = cap.mem_bytes || cap.MemBytes || 0;
+    var pct = us.mem_pct != null ? us.mem_pct : us.MemPercent;
+    if (total > 0 && pct != null) return total * pct / 100;
+    return 0;
+  }
+
+  function cpuOf(us) {
+    return us.cpu_pct != null ? us.cpu_pct : us.CPUPercent;
+  }
+
+  function memPctOf(us) {
+    return us.mem_pct != null ? us.mem_pct : us.MemPercent;
+  }
+
+  function diskPctOf(us) {
+    return us.disk_pct != null ? us.disk_pct : us.DiskPercent;
+  }
+
+  function netRxOf(us) {
+    return us.net_rx_bps != null ? us.net_rx_bps : (us.NetRxBps || 0);
+  }
+
   function nodeStateColor(st) {
     st = (st || "pending").toLowerCase();
-    if (st === "healthy") return "ok";
-    if (st === "degraded" || st === "cordoned") return "warn";
+    if (st === "healthy" || st === "running") return "ok";
+    if (st === "degraded" || st === "cordoned" || st === "pending") return "warn";
     if (st === "unhealthy" || st === "disconnected" || st === "down") return "bad";
     return "neutral";
   }
 
   function workloadState(w) {
-    var st = w && w.Status && w.Status.State;
-    var name = w.Name || "unknown";
-    if (st === "running" || st === "healthy") return { cls: "ok", label: "Running" };
+    var wst = w && (w.status || w.Status) || {};
+    var st = (wst.state || wst.State || "").toLowerCase();
+    if (st === "running" || st === "healthy" || st === "scheduled") return { cls: "ok", label: st === "scheduled" ? "Scheduled" : "Running" };
     if (st === "degraded") return { cls: "warn", label: "Degraded" };
     if (st === "scaled") return { cls: "neutral", label: "Scaled" };
-    if (st === "pending") return { cls: "neutral", label: "Pending" };
-    return { cls: "neutral", label: st ? String(st) : "Unknown" };
+    if (st === "unschedulable" || st === "unhealthy") return { cls: "bad", label: st === "unschedulable" ? "Unschedulable" : "Unhealthy" };
+    if (st === "declared" || st === "pending") return { cls: "neutral", label: "Pending" };
+    return { cls: "neutral", label: st ? st : "Unknown" };
+  }
+
+  function matchesSearch(text) {
+    if (!searchQuery) return true;
+    return String(text || "").toLowerCase().indexOf(searchQuery) >= 0;
   }
 
   function splitObjects() {
@@ -69,29 +108,47 @@
     state.workloads = [];
     (state.objects || []).forEach(function (o) {
       if (!o) return;
-      var kind = (o.Kind || o.kind || "").toLowerCase();
+      var kind = (o.kind || o.Kind || "").toLowerCase();
       if (kind === "node") state.nodes.push(o);
       else if (kind === "workload" || kind === "service") state.workloads.push(o);
     });
+    state.nodes.sort(function (a, b) { return nodeName(a).localeCompare(nodeName(b)); });
+    state.workloads.sort(function (a, b) { return nodeName(a).localeCompare(nodeName(b)); });
   }
 
   /* ---------- data fetch ---------- */
 
   function fetchJSON(url, opts) {
     return fetch(url, opts || {}).then(function (r) {
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      return r.json();
+      return r.text().then(function (txt) {
+        var data = null;
+        try { data = txt ? JSON.parse(txt) : {}; } catch (_) { data = { error: txt }; }
+        if (!r.ok) {
+          throw new Error((data && data.error) || ("HTTP " + r.status));
+        }
+        return data;
+      });
     });
   }
 
+  function formatAuditText(e) {
+    if (e.description) return e.description;
+    var parts = [];
+    if (e.action_type || e.action) parts.push(e.action_type || e.action);
+    if (e.target) parts.push(e.target);
+    if (e.status) parts.push("[" + e.status + "]");
+    return parts.join(" ") || "event";
+  }
+
   function refreshState() {
-    return fetchJSON("/v1/state?type=" + encodeURIComponent(""))
+    return fetchJSON("/v1/state")
       .then(function (data) {
         state.objects = data.objects || [];
         splitObjects();
         return fetchJSON("/v1/audit").then(function (audit) {
-          state.audit = (audit.entries || []).map(function (e) {
-            return { text: e.description || e.action || "", time: e.timestamp || e.created_at || "" };
+          var entries = audit.entries || [];
+          state.audit = entries.slice().reverse().map(function (e) {
+            return { text: formatAuditText(e), time: e.timestamp || e.created_at || "" };
           });
         }).catch(function () {
           state.audit = [];
@@ -103,39 +160,65 @@
       });
   }
 
+  function refreshOverviewCost() {
+    if (lastCost) return;
+    fetchJSON("/v1/cost/compare", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ vcpu: 4, mem_gb: 16, runtime_pct: 100 })
+    }).then(function (report) {
+      if (report && report.best) {
+        lastCost = report;
+        $("ov-cost").textContent = "$" + report.best.est_monthly.toFixed(0) + "/mo";
+        $("ov-cost-sub").textContent = report.best.provider.toUpperCase() + " " + report.best.instance_type + " (" + report.best.recommended + ")";
+      }
+    }).catch(function () {});
+  }
+
   /* ---------- overview ---------- */
 
   function renderOverview() {
     var healthy = 0, total = state.nodes.length;
     state.nodes.forEach(function (n) {
-      var st = (n.Status && n.Status.State || "").toLowerCase();
+      var st = (nodeStatus(n).state || nodeStatus(n).State || "").toLowerCase();
       if (st === "healthy" || st === "running") healthy++;
     });
     $("ov-nodes").textContent = total;
     $("ov-nodes-sub").textContent = total === 0 ? "waiting for agents…" :
       (healthy === total ? "all healthy" : healthy + "/" + total + " healthy");
     $("ov-workloads").textContent = state.workloads.length;
-    $("ov-workloads-sub").textContent = state.workloads.length + " workload(s) tracked";
+    var runningWl = state.workloads.filter(function (w) {
+      var s = (nodeStatus(w).state || nodeStatus(w).State || "").toLowerCase();
+      return s === "running" || s === "scheduled";
+    }).length;
+    $("ov-workloads-sub").textContent = state.workloads.length === 0 ? "0 workloads" : runningWl + "/" + state.workloads.length + " active";
 
     var grid = $("node-grid");
     if (state.nodes.length === 0) {
-      grid.innerHTML = '<div class="empty"><i>No nodes registered. Start agents with servez-agent.</i></div>';
+      grid.innerHTML = '<div class="empty"><i>No nodes registered. Start agents with servez-agent or run --demo.</i></div>';
     } else {
       grid.innerHTML = state.nodes.map(function (n) {
-        var st = n.Status || {};
-        var us = st.Resources || {};
-        var cls = nodeStateColor(st.State);
+        var st = nodeStatus(n);
+        var us = nodeUsage(st);
+        var sp = nodeSpec(n);
+        var cap = nodeCapacity(sp);
+        var stateStr = st.state || st.State || "pending";
+        var cls = nodeStateColor(stateStr);
         var hot = cls === "warn" || cls === "bad";
-        var cap = n.Spec && n.Spec.Capacity || {};
-        var role = n.Spec && n.Spec.Provider || "local";
+        var role = sp.provider || sp.Provider || "local";
+        var cpu = cpuOf(us);
+        var memTotal = cap.mem_bytes || cap.MemBytes || 0;
+        var memUsed = nodeMemUsed(us, cap);
+        var memPct = memPctOf(us);
+        var memText = memTotal > 0 ? fmtBytes(memUsed) + " / " + fmtBytes(memTotal) : (memPct != null ? memPct.toFixed(0) + "%" : "—");
         return '<div class="node-tile' + (hot ? " hot" : "") + '">' +
           '<span class="dot ' + cls + ' status-dot"></span>' +
-          '<span class="name">' + esc(n.Name) + '</span>' +
+          '<span class="name">' + esc(nodeName(n)) + '</span>' +
           '<span class="role">' + esc(role) + '</span>' +
           '<div class="rows">' +
-          '<div class="row"><span class="k">cpu</span><span class="v">' + (us.CPUPercent != null ? us.CPUPercent.toFixed(1) + "%" : "—") + '</span></div>' +
-          '<div class="row"><span class="k">mem</span><span class="v">' + fmtBytes(us.MemUsedBytes != null ? us.MemUsedBytes : 0) + (cap.MemBytes ? " / " + fmtBytes(cap.MemBytes) : "") + '</span></div>' +
-          '<div class="row"><span class="k">net</span><span class="v">' + fmtNet(us.NetRxBps || 0) + '</span></div>' +
+          '<div class="row"><span class="k">cpu</span><span class="v">' + (cpu != null ? cpu.toFixed(1) + "%" : "—") + '</span></div>' +
+          '<div class="row"><span class="k">mem</span><span class="v">' + memText + '</span></div>' +
+          '<div class="row"><span class="k">net</span><span class="v">' + fmtNet(netRxOf(us)) + '</span></div>' +
           '</div></div>';
       }).join("");
     }
@@ -173,25 +256,41 @@
 
   /* ---------- nodes ---------- */
 
-  function renderNodes() {
+  function renderNodes(filter) {
+    filter = filter || getFilter("filter");
+    var rows = state.nodes.filter(function (n) {
+      var st = nodeStatus(n);
+      var stateStr = (st.state || st.State || "pending").toLowerCase();
+      if (filter && filter !== "all" && stateStr !== filter) return false;
+      var sp = nodeSpec(n);
+      return matchesSearch(nodeName(n) + " " + (sp.provider || sp.Provider || "") + " " + stateStr);
+    });
     var tbody = $("nodes-table-body");
-    if (state.nodes.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="8" class="empty"><i>No nodes registered.</i></td></tr>';
+    if (rows.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="8" class="empty"><i>No nodes' + (filter !== "all" || searchQuery ? " matching filter" : " registered") + '.</i></td></tr>';
       return;
     }
-    tbody.innerHTML = state.nodes.map(function (n) {
-      var st = n.Status || {};
-      var us = st.Resources || {};
-      var cap = n.Spec && n.Spec.Capacity || {};
+    tbody.innerHTML = rows.map(function (n) {
+      var st = nodeStatus(n);
+      var us = nodeUsage(st);
+      var sp = nodeSpec(n);
+      var cap = nodeCapacity(sp);
+      var stateStr = st.state || st.State || "pending";
+      var cpu = cpuOf(us);
+      var memTotal = cap.mem_bytes || cap.MemBytes || 0;
+      var memUsed = nodeMemUsed(us, cap);
+      var memPct = memPctOf(us);
+      var disk = diskPctOf(us);
+      var memText = memTotal > 0 ? fmtBytes(memUsed) + " / " + fmtBytes(memTotal) : (memPct != null ? memPct.toFixed(0) + "%" : "—");
       return '<tr>' +
-        '<td class="mono">' + esc(n.Name) + '</td>' +
-        '<td class="muted">' + esc(n.Spec && n.Spec.Provider || "local") + '</td>' +
-        '<td><span class="chip ' + nodeStateColor(st.State) + '"><span class="dot"></span>' + esc(st.State || "pending") + '</span></td>' +
-        '<td class="num">' + (us.CPUPercent != null ? us.CPUPercent.toFixed(1) + "%" : "—") + '</td>' +
-        '<td class="num">' + fmtBytes(us.MemUsedBytes != null ? us.MemUsedBytes : 0) + (cap.MemBytes ? " / " + fmtBytes(cap.MemBytes) : "") + '</td>' +
-        '<td class="num">' + (us.DiskPercent != null ? us.DiskPercent.toFixed(0) + "%" : "—") + '</td>' +
-        '<td class="num">' + fmtNet(us.NetRxBps || 0) + '</td>' +
-        '<td class="muted">' + timeAgo(st.LastSeen) + '</td>' +
+        '<td class="mono">' + esc(nodeName(n)) + '</td>' +
+        '<td class="muted">' + esc(sp.provider || sp.Provider || "local") + '</td>' +
+        '<td><span class="chip ' + nodeStateColor(stateStr) + '"><span class="dot"></span>' + esc(stateStr) + '</span></td>' +
+        '<td class="num">' + (cpu != null ? cpu.toFixed(1) + "%" : "—") + '</td>' +
+        '<td class="num">' + memText + '</td>' +
+        '<td class="num">' + (disk != null ? disk.toFixed(0) + "%" : "—") + '</td>' +
+        '<td class="num">' + fmtNet(netRxOf(us)) + '</td>' +
+        '<td class="muted">' + timeAgo(st.last_seen || st.LastSeen) + '</td>' +
         '</tr>';
     }).join("");
   }
@@ -201,32 +300,38 @@
   function renderServices(filter) {
     filter = filter || "all";
     var rows = state.workloads.filter(function (w) {
-      if (filter === "all") return true;
-      var st = w.Status && w.Status.State;
-      if (filter === "running") return st === "running" || st === "healthy";
-      if (filter === "degraded") return st === "degraded";
-      if (filter === "scaled") return st === "scaled";
-      return true;
+      var wst = nodeStatus(w);
+      var sp = nodeSpec(w);
+      var st = (wst.state || wst.State || "").toLowerCase();
+      if (filter === "running" && st !== "running" && st !== "healthy" && st !== "scheduled") return false;
+      if (filter === "degraded" && st !== "degraded" && st !== "unschedulable") return false;
+      if (filter === "scaled" && st !== "scaled") return false;
+      return matchesSearch(nodeName(w) + " " + (sp.image || sp.Image || "") + " " + (wst.assigned_node || ""));
     });
     var tbody = $("services-table-body");
     if (rows.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="7" class="empty"><i>No workloads' + (filter !== "all" ? " matching filter" : "") + '.</i></td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" class="empty"><i>No workloads' + (filter !== "all" || searchQuery ? " matching filter" : "") + '.</i></td></tr>';
       return;
     }
     tbody.innerHTML = rows.map(function (w) {
       var st = workloadState(w);
-      var spec = w.Spec || {};
-      var us = w.Status && w.Status.Resources || {};
-      var node = w.Status && (w.Status.Node || w.Status.AssignedNode) || "—";
-      var repl = spec.Replicas != null ? spec.Replicas : "—";
+      var spec = nodeSpec(w);
+      var wst = nodeStatus(w);
+      var us = nodeUsage(wst);
+      var node = wst.assigned_node || wst.node || wst.Node || wst.AssignedNode || "—";
+      var repl = spec.replicas != null ? spec.replicas : (spec.Replicas != null ? spec.Replicas : "—");
+      var reqRes = spec.resources || {};
+      var cpu = cpuOf(us);
+      var cpuText = cpu != null ? cpu.toFixed(1) + "%" : (reqRes.cpu_cores ? reqRes.cpu_cores + " cores" : "—");
+      var memBytes = us.mem_used_bytes || us.MemUsedBytes || reqRes.mem_bytes || 0;
       return '<tr>' +
-        '<td class="mono">' + esc(w.Name) + '</td>' +
-        '<td class="mono muted" style="font-size:12px;">' + esc(spec.Image || "—") + '</td>' +
+        '<td class="mono">' + esc(nodeName(w)) + '</td>' +
+        '<td class="mono muted" style="font-size:12px;">' + esc(spec.image || spec.Image || "—") + '</td>' +
         '<td class="num">' + repl + '</td>' +
         '<td class="mono muted">' + esc(node) + '</td>' +
-        '<td class="num">' + (us.CPUPercent != null ? us.CPUPercent.toFixed(1) + "%" : "—") + '</td>' +
-        '<td class="num">' + fmtBytes(us.MemUsedBytes != null ? us.MemUsedBytes : 0) + '</td>' +
-        '<td><span class="chip ' + st.cls + '"><span class="dot"></span>' + st.label + '</span></td>' +
+        '<td class="num">' + cpuText + '</td>' +
+        '<td class="num">' + (memBytes ? fmtBytes(memBytes) : "—") + '</td>' +
+        '<td><span class="chip ' + st.cls + '"><span class="dot"></span>' + esc(st.label) + '</span></td>' +
         '</tr>';
     }).join("");
   }
@@ -242,6 +347,11 @@
     var spot = report.best && (report.best.on_demand_per_mo - report.best.est_monthly) || 0;
     $("cost-spot-savings").textContent = report.best ? "$" + spot.toFixed(2) + "/mo" : "—";
     $("cost-table-title").textContent = "Instances (" + (report.request ? report.request.vcpu + " vCPU, " + report.request.mem_gb + "GB" : "") + ")";
+
+    if (report.best) {
+      $("ov-cost").textContent = "$" + report.best.est_monthly.toFixed(0) + "/mo";
+      $("ov-cost-sub").textContent = report.best.provider.toUpperCase() + " " + report.best.instance_type + " (" + report.best.recommended + ")";
+    }
 
     var tbody = $("cost-table-body");
     if (prov.length === 0) {
@@ -272,7 +382,7 @@
     var vcpu = parseInt($("cost-vcpu").value, 10) || 4;
     var mem = parseInt($("cost-mem").value, 10) || 16;
     var hours = parseInt($("cost-hours").value, 10) || 730;
-    var runtime = Math.min(100, Math.round(hours / 730 * 100));
+    var runtime = Math.min(100, Math.max(1, Math.round(hours / 730 * 100)));
     $("cost-table-body").innerHTML = '<tr><td colspan="7" class="empty"><i>Comparing AWS · GCP · Azure…</i></td></tr>';
     fetchJSON("/v1/cost/compare", {
       method: "POST",
@@ -290,17 +400,44 @@
   function buildAlerts() {
     var out = [];
     state.nodes.forEach(function (n) {
-      var st = n.Status || {};
-      var us = st.Resources || {};
-      var stateStr = (st.State || "").toLowerCase();
-      if (stateStr === "degraded" || us.CPUPercent >= 90) {
-        out.push({ sev: "Warning", cls: "warn", active: true, title: n.Name + " cpu > 90%", detail: "cpu at " + (us.CPUPercent ? us.CPUPercent.toFixed(1) + "%" : "high") + " · " + timeAgo(st.LastSeen) });
+      var name = nodeName(n);
+      var st = nodeStatus(n);
+      var us = nodeUsage(st);
+      var stateStr = (st.state || st.State || "").toLowerCase();
+      var lastSeen = st.last_seen || st.LastSeen;
+      var cpu = cpuOf(us);
+      var mem = memPctOf(us);
+      if (stateStr === "degraded" || (cpu != null && cpu >= 85)) {
+        out.push({
+          sev: "Warning", cls: "warn", active: true,
+          title: name + (cpu != null ? " cpu at " + cpu.toFixed(1) + "%" : " degraded"),
+          detail: "state=" + stateStr + (cpu != null ? " · cpu " + cpu.toFixed(1) + "%" : ""),
+          time: lastSeen
+        });
       }
-      if (us.MemPercent >= 90) {
-        out.push({ sev: "Warning", cls: "warn", active: true, title: n.Name + " memory at " + us.MemPercent.toFixed(0) + "%", detail: "mem " + fmtBytes(us.MemUsedBytes) + " · trend rising", time: st.LastSeen });
+      if (mem != null && mem >= 85) {
+        out.push({
+          sev: "Warning", cls: "warn", active: true,
+          title: name + " memory at " + mem.toFixed(0) + "%",
+          detail: "memory pressure · trend rising",
+          time: lastSeen
+        });
+      }
+      if (st.prediction && st.prediction.failure_probability_24h >= 0.4) {
+        out.push({
+          sev: "Warning", cls: "warn", active: true,
+          title: name + " predicted risk (" + Math.round(st.prediction.failure_probability_24h * 100) + "% / 24h)",
+          detail: st.prediction.predicted_issue || "predictive anomaly detected",
+          time: lastSeen
+        });
       }
       if (stateStr === "unhealthy" || stateStr === "disconnected" || stateStr === "down") {
-        out.push({ sev: "Critical", cls: "bad", active: true, title: n.Name + " unreachable", detail: "node " + stateStr, time: st.LastSeen });
+        out.push({
+          sev: "Critical", cls: "bad", active: true,
+          title: name + " unreachable",
+          detail: "node " + stateStr,
+          time: lastSeen
+        });
       }
     });
     return out;
@@ -309,8 +446,8 @@
   function renderAlerts(filter) {
     filter = filter || "all";
     var alerts = buildAlerts().filter(function (a) {
-      if (filter === "all") return true;
-      return a.sev.toLowerCase() === filter;
+      if (filter !== "all" && a.sev.toLowerCase() !== filter) return false;
+      return matchesSearch(a.title + " " + a.detail);
     });
     $("alert-count").textContent = alerts.length + " active alert" + (alerts.length === 1 ? "" : "s");
     var el = $("alerts-list");
@@ -334,48 +471,126 @@
   /* ---------- AI control ---------- */
 
   function parseIntent(text) {
-    var t = String(text || "").toLowerCase();
-    if (t.indexOf("scale") >= 0) return { intent: "scale" };
-    if (t.indexOf("migrate") >= 0) return { intent: "migrate" };
-    if (t.indexOf("restart") >= 0) return { intent: "restart" };
-    if (t.indexOf("kill") >= 0) return { intent: "kill" };
-    return null;
+    var t = String(text || "").trim().toLowerCase();
+    var type = null;
+    if (t.indexOf("predict") >= 0 || t.indexOf("forecast") >= 0) type = "predict";
+    else if (t.indexOf("replace") >= 0 || t.indexOf("prewarm") >= 0 || t.indexOf("blue-green") >= 0) type = "replace";
+    else if (t.indexOf("scale") >= 0) type = "scale";
+    else if (t.indexOf("migrate") >= 0) type = "migrate";
+    else if (t.indexOf("restart") >= 0) type = "restart";
+    else if (t.indexOf("kill") >= 0 || t.indexOf("stop") >= 0) type = "stop";
+    if (!type) return null;
+
+    var replicas = null;
+    var m = /(?:to|=|\s)(\d+)\b/.exec(t);
+    if (m) replicas = parseInt(m[1], 10);
+    return { type: type, replicas: replicas };
   }
 
   function extractWorkload(text) {
-    var m = /(api-gateway|payments|web|auth|worker|ml-inference|observability|billing)/.exec(text);
-    return m ? m[1] : null;
+    var lower = String(text || "").toLowerCase();
+    for (var i = 0; i < state.workloads.length; i++) {
+      var name = nodeName(state.workloads[i]);
+      if (lower.indexOf(name.toLowerCase()) >= 0) return name;
+    }
+    var known = /(api-gateway|payments-svc|payments|web|auth-worker|auth|worker|ml-inference|observability|billing)/.exec(lower);
+    if (known) return known[1];
+    var afterVerb = /(?:scale|replace|prewarm|restart|migrate|kill|stop|predict|forecast)\s+([a-z0-9._-]+)/.exec(lower);
+    if (afterVerb && afterVerb[1] !== "up" && afterVerb[1] !== "down") return afterVerb[1];
+    return state.workloads.length > 0 ? nodeName(state.workloads[0]) : null;
   }
 
-  function proposeAction(text) {
-    var intent = parseIntent(text);
-    var wl = extractWorkload(text);
-    var w = wl && state.workloads.filter(function (x) { return x.Name === wl; })[0];
-    var node = w && w.Status && (w.Status.Node || w.Status.AssignedNode) || "node-a1";
-    var conf = 0.85, impact = "+12% capacity";
-    if (!intent) {
-      $("action-title").textContent = "No action proposed";
-      $("kv-node").textContent = "—";
-      $("kv-conf").textContent = "—";
-      $("kv-impact").textContent = "—";
-      $("conf-value").textContent = "—";
-      $("conf-fill").style.width = "0%";
-      $("intent-tag").textContent = "NONE";
-      return;
+  function setIntentChips(activeType) {
+    var chips = {
+      scale: $("intent-tag"),
+      replace: $("chip-replace"),
+      migrate: $("chip-migrate"),
+      restart: $("chip-restart")
+    };
+    Object.keys(chips).forEach(function (k) {
+      var el = chips[k];
+      if (!el) return;
+      el.className = "intent " + (k === activeType ? "on" : "off");
+    });
+  }
+
+  function clearProposal(label) {
+    proposedAction = null;
+    $("action-title").textContent = label || "No action proposed";
+    $("kv-node").textContent = "—";
+    $("kv-conf").textContent = "—";
+    $("kv-impact").textContent = "—";
+    $("conf-value").textContent = "—";
+    $("conf-fill").style.width = "0%";
+    setIntentChips(null);
+  }
+
+  function buildAction(parsed, wl) {
+    var w = state.workloads.filter(function (x) { return nodeName(x) === wl; })[0];
+    var spec = w ? nodeSpec(w) : {};
+    var wst = w ? nodeStatus(w) : {};
+    var node = wst.assigned_node || wst.AssignedNode || (state.nodes[0] ? nodeName(state.nodes[0]) : "local-node");
+    var curRepl = spec.replicas || spec.Replicas || 1;
+    var nextRepl = parsed.replicas != null ? parsed.replicas : (curRepl + 1);
+    var conf = 0.88;
+    var impact = "safe dry-run";
+    var params = {};
+    var title = "";
+
+    if (parsed.type === "scale") {
+      conf = 0.88;
+      impact = "+" + Math.max(0, nextRepl - curRepl) + " replica(s)";
+      params = { replicas: nextRepl, image: spec.image || "nginx:1.25" };
+      title = "Scale " + wl + " " + curRepl + " → " + nextRepl + " replicas";
+    } else if (parsed.type === "replace") {
+      conf = 0.90;
+      impact = "zero-downtime blue-green swap";
+      params = { image: spec.image || "nginx:1.25", replicas: curRepl };
+      title = "Blue-green replace " + wl + " on " + node;
+    } else if (parsed.type === "migrate") {
+      conf = 0.92;
+      impact = "rebalance across nodes";
+      title = "Migrate " + wl + " from " + node;
+    } else if (parsed.type === "restart") {
+      conf = 0.85;
+      impact = "rolling restart";
+      title = "Restart " + wl + " on " + node;
+    } else if (parsed.type === "stop") {
+      conf = 0.95;
+      impact = "terminates workload";
+      title = "Stop " + wl;
     }
-    var label = intent.toUpperCase();
-    $("intent-tag").textContent = label;
-    var action = "—";
-    if (intent === "scale") action = "Scale " + (wl || "workload") + " 2 → 4 replicas";
-    else if (intent === "migrate") action = "Migrate " + (wl || "workload") + " to " + node;
-    else if (intent === "restart") action = "Restart " + (wl || "workload") + " on " + node;
-    else if (intent === "kill") action = "Stop " + (wl || "workload");
-    $("action-title").textContent = action;
-    $("kv-node").textContent = node;
-    $("kv-conf").textContent = conf.toFixed(2);
-    $("kv-impact").textContent = impact;
-    $("conf-value").textContent = conf.toFixed(2);
-    $("conf-fill").style.width = Math.round(conf * 100) + "%";
+
+    return {
+      title: title,
+      node: node,
+      impact: impact,
+      action: {
+        type: parsed.type,
+        target: "workload:" + wl,
+        parameters: params,
+        reason: "AI Control console request",
+        initiator: "ai-control:gui",
+        confidence: conf
+      }
+    };
+  }
+
+  function proposeAction(parsed, wl) {
+    if (!parsed || !wl || parsed.type === "predict") {
+      clearProposal("No action proposed");
+      return null;
+    }
+    var built = buildAction(parsed, wl);
+    proposedAction = built;
+    setIntentChips(parsed.type);
+    $("action-title").textContent = built.title;
+    $("kv-node").textContent = built.node;
+    $("kv-conf").textContent = built.action.confidence.toFixed(2);
+    $("kv-impact").textContent = built.impact;
+    $("conf-value").textContent = built.action.confidence.toFixed(2);
+    $("conf-fill").style.width = Math.round(built.action.confidence * 100) + "%";
+    return built;
   }
 
   function appendMsg(role, text, time) {
@@ -395,28 +610,102 @@
     if (!text || !text.trim()) return;
     appendMsg("user", text);
     $("ai-input").value = "";
-    var intent = parseIntent(text);
-    if (!intent) {
-      setTimeout(function () {
-        appendMsg("assistant", "I can propose <b>scale</b>, <b>migrate</b>, <b>restart</b>, or <b>kill</b> actions. Try: \"scale api-gateway to 4 replicas\".", "now");
-      }, 400);
-      $("action-title").textContent = "No action proposed";
+
+    var lower = text.trim().toLowerCase();
+    if (lower === "status" || lower === "help") {
+      appendMsg("assistant",
+        "Cluster has <b>" + state.nodes.length + "</b> node(s) and <b>" + state.workloads.length + "</b> workload(s). " +
+        "Try: <code>scale ml-inference to 4</code>, <code>replace api-gateway</code>, or <code>predict ml-inference</code>.");
       return;
     }
-    setTimeout(function () {
-      var wl = extractWorkload(text);
-      var body = 'I propose to ' + intent + ' <b>' + esc(wl || "the workload") + '</b>. ' +
-        'Forecast confidence <b>0.85</b>, impact <b>+12% capacity</b>. Review the proposed action on the right.';
-      appendMsg("assistant", body, "now");
-      proposeAction(text);
-    }, 400);
+
+    var parsed = parseIntent(text);
+    if (!parsed) {
+      appendMsg("assistant", "I can propose <b>scale</b>, <b>replace</b> (blue-green), <b>migrate</b>, <b>restart</b>, or <b>predict</b>. Try: <code>scale ml-inference to 4</code>.");
+      clearProposal("No action proposed");
+      return;
+    }
+
+    var wl = extractWorkload(text);
+    if (!wl) {
+      appendMsg("assistant", "No workloads found in the cluster yet. Deploy a workload first.");
+      clearProposal("No workload selected");
+      return;
+    }
+
+    if (parsed.type === "predict") {
+      fetchJSON("/v1/predict?workload=" + encodeURIComponent(wl))
+        .then(function (pred) {
+          if (!pred.available) {
+            appendMsg("assistant", "Forecast for <b>" + esc(wl) + "</b>: " + esc(pred.reason || "insufficient history"));
+            return;
+          }
+          appendMsg("assistant",
+            "Forecast for <b>" + esc(wl) + "</b>: CPU now <b>" + pred.current_cpu_pct.toFixed(1) + "%</b> → 15m <b>" +
+            pred.forecast_15m_pct.toFixed(1) + "%</b>, 1h <b>" + pred.forecast_1h_pct.toFixed(1) + "%</b>. " +
+            "Recommendation: <b>" + esc(pred.recommendation) + "</b> (" + pred.current_replicas + " → " + pred.recommended_replicas +
+            " replicas, confidence <b>" + pred.confidence.toFixed(2) + "</b>).");
+          if (pred.recommended_replicas !== pred.current_replicas) {
+            proposeAction({ type: "scale", replicas: pred.recommended_replicas }, wl);
+          }
+        })
+        .catch(function (e) {
+          appendMsg("assistant", "Predict failed: " + esc(e.message));
+        });
+      return;
+    }
+
+    var built = proposeAction(parsed, wl);
+    if (built) {
+      appendMsg("assistant",
+        "Proposed <b>" + esc(built.title) + "</b> (node <code>" + esc(built.node) + "</code>, confidence <b>" +
+        built.action.confidence.toFixed(2) + "</b>). Click <b>Simulate first</b> or <b>Execute</b> on the right.");
+    }
+  }
+
+  function simulateProposed() {
+    if (!proposedAction) {
+      appendMsg("assistant", "Describe an action first (e.g. <code>scale ml-inference to 4</code>).");
+      return;
+    }
+    var act = proposedAction.action;
+    fetchJSON("/v1/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: act, simulate_only: true })
+    }).then(function (sim) {
+      if (sim.confidence != null) {
+        act.confidence = sim.confidence;
+        $("kv-conf").textContent = sim.confidence.toFixed(2);
+        $("conf-value").textContent = sim.confidence.toFixed(2);
+        $("conf-fill").style.width = Math.round(sim.confidence * 100) + "%";
+      }
+      appendMsg("assistant",
+        "Simulation complete for <b>" + esc(proposedAction.title) + "</b>: recommendation=<b>" + esc(sim.recommendation) +
+        "</b>, risk=<b>" + Number(sim.risk_score || 0).toFixed(2) + "</b>, confidence=<b>" + Number(sim.confidence || 0).toFixed(2) + "</b>.");
+    }).catch(function (e) {
+      appendMsg("assistant", "Simulation failed: " + esc(e.message));
+    });
   }
 
   function executeProposed() {
-    var title = $("action-title").textContent;
-    if (!title || title === "No action proposed" || title === "—") return;
-    appendMsg("assistant", "Simulated: <b>" + esc(title) + "</b>. Confidence gate passed (0.85 ≥ 0.70). Waiting for your confirm to execute — execution is read-only in this build.");
-    $("action-title").textContent = "Awaiting confirmation";
+    if (!proposedAction) {
+      appendMsg("assistant", "Describe an action first (e.g. <code>scale ml-inference to 4</code>).");
+      return;
+    }
+    var built = proposedAction;
+    fetchJSON("/v1/execute", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(built.action)
+    }).then(function (res) {
+      appendMsg("assistant",
+        "Executed <b>" + esc(built.title) + "</b>: status=<b>" + esc(res.status) + "</b> (" + esc(res.message || "queued") + ").");
+      $("action-title").textContent = "Queued: " + built.title;
+      refreshState().then(renderOverview);
+    }).catch(function (e) {
+      appendMsg("assistant", "Execution blocked/failed: <b>" + esc(e.message) + "</b>");
+    });
   }
 
   /* ---------- view routing ---------- */
@@ -433,6 +722,7 @@
     $("page-title").textContent = title;
     document.title = "ServeEz — " + title;
     if (name === "cost" && !lastCost) runCostCompare();
+    if (name === "nodes") renderNodes(getFilter("filter"));
     if (name === "alerts") renderAlerts(getFilter("afilter"));
     if (name === "services") renderServices(getFilter("wfilter"));
   }
@@ -452,7 +742,7 @@
     c.addEventListener("click", function () {
       document.querySelectorAll(".filter-chip[data-filter]").forEach(function (x) { x.classList.remove("active"); });
       c.classList.add("active");
-      renderNodes();
+      renderNodes(c.getAttribute("data-filter"));
     });
   });
   document.querySelectorAll("[data-wfilter]").forEach(function (c) {
@@ -470,13 +760,15 @@
     });
   });
 
+  $("global-search").addEventListener("input", function (e) {
+    searchQuery = String(e.target.value || "").trim().toLowerCase();
+    renderNodes(getFilter("filter"));
+    renderServices(getFilter("wfilter"));
+    renderAlerts(getFilter("afilter"));
+  });
+
   $("refresh-btn").addEventListener("click", function () {
-    refreshState().then(function () {
-      renderOverview();
-      renderNodes();
-      renderServices(getFilter("wfilter"));
-      renderAlerts(getFilter("afilter"));
-    });
+    tick();
   });
 
   $("cost-compare-btn").addEventListener("click", runCostCompare);
@@ -487,19 +779,29 @@
   $("ai-send").addEventListener("click", function () { handleAI($("ai-input").value); });
   $("ai-input").addEventListener("keydown", function (e) { if (e.key === "Enter") handleAI($("ai-input").value); });
   $("exec-btn").addEventListener("click", executeProposed);
-  $("sim-btn").addEventListener("click", executeProposed);
+  $("sim-btn").addEventListener("click", simulateProposed);
   $("deploy-btn").addEventListener("click", function () {
     var name = prompt("Workload name (e.g. web-frontend):");
     if (!name) return;
-    var image = prompt("Image (e.g. ghcr.io/acme/web:1.0):");
+    var image = prompt("Image (e.g. nginx:1.25):", "nginx:1.25");
     if (!image) return;
+    var replStr = prompt("Replicas:", "2");
+    var replicas = Math.max(1, parseInt(replStr || "1", 10) || 1);
     fetchJSON("/v1/workloads", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name: name, spec: { image: image, replicas: 1 } })
+      body: JSON.stringify({
+        name: name,
+        spec: {
+          image: image,
+          replicas: replicas,
+          type: "service",
+          restart_policy: "always",
+          strategy: "rolling"
+        }
+      })
     }).then(function () {
-      alert("Deployed " + name + ". Waiting for a node to pick it up…");
-      refreshState();
+      tick();
     }).catch(function (e) {
       alert("Deploy failed: " + e.message);
     });
@@ -512,16 +814,17 @@
       var total = state.nodes.length;
       var bad = 0;
       state.nodes.forEach(function (n) {
-        var st = (n.Status && n.Status.State || "").toLowerCase();
+        var st = (nodeStatus(n).state || nodeStatus(n).State || "").toLowerCase();
         if (st === "unhealthy" || st === "disconnected" || st === "down") bad++;
       });
       $("foot-status").textContent = total === 0 ? "no agents" :
         (bad === 0 ? total + " nodes · healthy" : total + " nodes · " + bad + " down");
       $("foot-dot").className = "dot " + (bad === 0 ? "ok" : "bad");
       renderOverview();
-      renderNodes();
-      if (activeView === "services") renderServices(getFilter("wfilter"));
+      renderNodes(getFilter("filter"));
+      renderServices(getFilter("wfilter"));
       if (activeView === "alerts") renderAlerts(getFilter("afilter"));
+      refreshOverviewCost();
     });
   }
 

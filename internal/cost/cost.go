@@ -42,13 +42,21 @@ type Engine struct {
 	fetcher PriceFetcher // live fetcher with fallback
 }
 
-// New builds an engine with the default baseline catalog.
+var defaultLiveFetcher = NewCachedFetcher(NewCombinedFetcher(), 24*time.Hour)
+
+// New builds an engine with the default baseline catalog and cached live fetcher.
 func New() *Engine {
-	 e := NewWithCatalog(PriceCatalog{Offers: defaultCatalog()})
-	e.fetcher = NewCachedFetcher(NewCombinedFetcher(), 24*time.Hour)
+	e := NewWithCatalog(PriceCatalog{Offers: defaultCatalog()})
+	e.fetcher = defaultLiveFetcher
 	return e
 }
 
+// NewWithFetcher builds an engine over catalog using a caller-provided live fetcher.
+func NewWithFetcher(catalog PriceCatalog, fetcher PriceFetcher) *Engine {
+	e := NewWithCatalog(catalog)
+	e.fetcher = fetcher
+	return e
+}
 
 // NewWithCatalog builds an engine over a caller-provided catalog.
 func NewWithCatalog(catalog PriceCatalog) *Engine {
@@ -70,11 +78,11 @@ func (e *Engine) Compare(ctx context.Context, req api.CostCompareRequest) (api.C
 		region = "us-east-1"
 	}
 
-	// Attempt live pricing fetch, fallback to static catalog on error or nil fetcher
+	// Attempt live pricing fetch and merge over static catalog fallback.
 	offers := e.catalog.Offers
 	if e.fetcher != nil {
 		if liveOffers, err := e.fetcher.Fetch(ctx); err == nil && len(liveOffers) > 0 {
-			offers = liveOffers
+			offers = mergeOffers(offers, liveOffers)
 		}
 	}
 	// Best (cheapest) matching offer per provider.

@@ -35,3 +35,19 @@ func TestCollectorCollect(t *testing.T) {
 		t.Fatalf("Net bps = %+v", sample.Usage)
 	}
 }
+
+func TestCollectorCollectLive(t *testing.T) {
+	sample, err := NewCollector("/").Collect(context.Background())
+	if err != nil {
+		t.Fatalf("live Collect() error = %v", err)
+	}
+	if sample.At.IsZero() {
+		t.Fatal("expected non-zero sample timestamp")
+	}
+	if sample.Usage.CPUPercent < 0 || sample.Usage.CPUPercent > 100 {
+		t.Fatalf("unexpected CPUPercent: %v", sample.Usage.CPUPercent)
+	}
+	if sample.Usage.MemPercent <= 0 || sample.Usage.MemPercent > 100 {
+		t.Fatalf("unexpected MemPercent: %v", sample.Usage.MemPercent)
+	}
+}

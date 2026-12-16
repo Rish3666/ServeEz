@@ -31,6 +31,7 @@ func main() {
 	var (
 		configPath = flag.String("config", "servez-control.json", "path to config file")
 		printToken = flag.Bool("print-token", false, "print the join token and exit")
+		demoMode   = flag.Bool("demo", false, "seed a 3-node hybrid cluster for live demos (in-memory if no config exists)")
 	)
 	flag.Parse()
 
@@ -39,8 +40,16 @@ func main() {
 
 	cfg, err := config.Load(*configPath)
 	if err != nil {
-		slog.Error("load config", "err", err)
-		os.Exit(1)
+		if !*demoMode {
+			slog.Error("load config", "err", err)
+			os.Exit(1)
+		}
+		cfg = config.Default()
+		cfg.StatePath = ":memory:"
+		cfg.AuditPath = ":memory:"
+		cfg.HistoryPath = ":memory:"
+		cfg.JoinToken = "demo-token"
+		cfg.TokenFile = ""
 	}
 
 	token, err := ensureJoinToken(cfg)
@@ -53,13 +62,13 @@ func main() {
 		return
 	}
 
-	if err := run(cfg, token); err != nil {
+	if err := run(cfg, token, *demoMode); err != nil {
 		slog.Error("control plane exited", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(cfg *config.Config, token string) error {
+func run(cfg *config.Config, token string, demoMode bool) error {
 	reg := state.NewRegistry()
 	registerSchemas(reg)
 
@@ -97,6 +106,10 @@ func run(cfg *config.Config, token string) error {
 	srv.WithHistory(hist)
 	srv.WithCost(cost.New())
 	srv.WithMCP(mcp.NewWithPredictor(store, auditLog, srv, srv))
+	if demoMode {
+		seedDemo(ctx, store, auditLog, hist)
+		slog.Info("demo cluster seeded", "nodes", 3, "workloads", 4)
+	}
 	httpSrv := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           srv.Handler(),

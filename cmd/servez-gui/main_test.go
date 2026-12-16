@@ -47,6 +47,16 @@ func testControl(t *testing.T) *httptest.Server {
 			{"description": "scaled svc api-gateway 2 → 4 replicas", "timestamp": time.Now().Add(-2 * time.Minute).UTC()},
 		}})
 	})
+	mux.HandleFunc("/v1/simulate", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "sim-1", "risk_score": 0.1, "confidence": 0.9, "recommendation": "approve",
+		})
+	})
+	mux.HandleFunc("/v1/execute", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "act-1", "status": "queued", "message": "action queued for agent",
+		})
+	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
@@ -148,6 +158,34 @@ func TestParseControl(t *testing.T) {
 	}
 	if _, err := parseControl("://bad"); err == nil {
 		t.Fatalf("expected error for bad URL")
+	}
+}
+
+func TestGUIProxiesSimulateAndExecute(t *testing.T) {
+	control := testControl(t)
+	gui := newGUI(t, control.URL)
+
+	for _, tc := range []struct {
+		path string
+		body string
+		want string
+	}{
+		{"/v1/simulate", `{"action":{"type":"scale","target":"workload:api-gateway"}}`, `"recommendation":"approve"`},
+		{"/v1/execute", `{"type":"scale","target":"workload:api-gateway","confidence":0.9}`, `"status":"queued"`},
+	} {
+		resp, err := http.Post(gui.URL+tc.path, "application/json", strings.NewReader(tc.body))
+		if err != nil {
+			t.Fatalf("POST %s: %v", tc.path, err)
+		}
+		buf := make([]byte, 4096)
+		n, _ := resp.Body.Read(buf)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("POST %s status = %d", tc.path, resp.StatusCode)
+		}
+		if !strings.Contains(string(buf[:n]), tc.want) {
+			t.Fatalf("POST %s body = %q, want %q", tc.path, string(buf[:n]), tc.want)
+		}
 	}
 }
 

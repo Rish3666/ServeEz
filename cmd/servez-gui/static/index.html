@@ -188,7 +188,7 @@
         </table>
         </div>
         <div class="card-body" style="padding:12px 16px;border-top:1px solid var(--outline-soft);">
-          <p class="b-sm muted">* Prices are baseline 2026 list. Spot shown where ≥15% cheaper than on-demand.</p>
+          <p class="b-sm muted">* Live Azure/AWS pricing with 2026 baseline fallback. Spot shown where ≥15% cheaper than on-demand.</p>
         </div>
       </div>
     </section>
@@ -223,7 +223,7 @@
             </div>
           </div>
           <div class="ai-input">
-            <input type="text" id="ai-input" placeholder="Describe an action or ask about the cluster…">
+            <input type="text" id="ai-input" placeholder='Try: "scale ml-inference to 4", "replace api-gateway", "predict ml-inference"'>
             <button id="ai-send">➤</button>
           </div>
         </div>
@@ -231,8 +231,9 @@
           <h2 class="caps muted" style="margin-bottom:16px;">Proposed Action</h2>
           <div class="intents">
             <span class="intent on" id="intent-tag">SCALE</span>
-            <span class="intent off">MIGRATE</span>
-            <span class="intent off">RESTART</span>
+            <span class="intent off" id="chip-replace">REPLACE</span>
+            <span class="intent off" id="chip-migrate">MIGRATE</span>
+            <span class="intent off" id="chip-restart">RESTART</span>
           </div>
           <div class="action-title" id="action-title">—</div>
           <div id="action-kv">

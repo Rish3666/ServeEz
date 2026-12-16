@@ -2,6 +2,7 @@ package tui
 
 import (
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -52,5 +53,41 @@ func TestClusterPaneSelection(t *testing.T) {
 	upd, _ = c.Update(tea.KeyMsg{Type: tea.KeyDown})
 	if upd.(*clusterPane).selected != 1 {
 		t.Fatal("selection should move down")
+	}
+}
+
+func TestAppRenderPopulatedAndChatQKey(t *testing.T) {
+	app := NewApp("http://localhost:8443")
+	snap := &Snapshot{
+		ControlURL: "http://localhost:8443",
+		FetchedAt:  time.Now(),
+		Nodes: []NodeRow{{
+			Name: "node-a1", State: "healthy", Health: 95,
+			CPU: 32.5, MemPct: 48.0, MemUsed: 4 << 30, MemCap: 8 << 30,
+		}},
+		Workloads: []WorkloadRow{{
+			Name: "api-gateway", Image: "nginx:1.25", Replicas: 2, State: "scheduled", Node: "node-a1",
+		}},
+	}
+	app.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app.Update(stateMsg{snap: snap})
+	view := app.View()
+	if view == "" {
+		t.Fatal("expected non-empty rendered TUI view")
+	}
+
+	// Focus the Chat pane and verify pressing 'q' does not return tea.Quit.
+	for i, p := range app.panels {
+		if p.Title() == "Chat" {
+			app.panels[app.focused].SetFocused(false)
+			app.focused = i
+			p.SetFocused(true)
+			break
+		}
+	}
+	if cmd := app.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}}); cmd != nil {
+		if msg := cmd(); msg == tea.Quit() {
+			t.Fatal("pressing 'q' inside Chat pane should not quit")
+		}
 	}
 }
