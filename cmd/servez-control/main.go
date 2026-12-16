@@ -103,6 +103,7 @@ func run(cfg *config.Config, token string, demoMode bool) error {
 	<-reconciler.Ready
 
 	srv := apiserver.New(store, reg, auditLog, sched, token)
+	srv.WithListenAddr(cfg.ListenAddr)
 	srv.WithHistory(hist)
 	srv.WithCost(cost.New())
 	srv.WithMCP(mcp.NewWithPredictor(store, auditLog, srv, srv))

@@ -48,10 +48,13 @@ type Server struct {
 	hist       *history.Store
 	cost       api.CostComparer
 	mcp        *mcp.Server
-	joinToken  string
-	killSwitch bool
+	joinToken   string
+	listenAddr  string
+	killSwitch  bool
+	agentBinDir string
 
 	mu       sync.Mutex
+	buildMu  sync.Mutex
 	pending  map[string]api.Action // action ID -> queued for a node
 	nodeCmds map[string][]string   // nodeID -> pending action IDs
 }
@@ -101,6 +104,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/mcp/call", s.handleMCPCall)
 	mux.HandleFunc("GET /v1/predict", s.handlePredict)
 	mux.HandleFunc("POST /v1/cost/compare", s.handleCostCompare)
+	mux.HandleFunc("GET /v1/join.sh", s.handleJoinScript)
+	mux.HandleFunc("GET /v1/agent/binary", s.handleAgentBinary)
 	return withLogging(mux)
 }
 
@@ -272,6 +277,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"api_version": "v1",
 		"timestamp":   time.Now().UTC(),
+		"control_url": s.advertiseURL(r),
 		"objects":     objs,
 	})
 }

@@ -264,13 +264,13 @@
 
 <dialog id="connect-node-dialog" class="modal" closedby="any" aria-labelledby="connect-node-title">
   <form id="connect-node-form" method="dialog">
-    <div class="modal-head">
-      <div>
-        <h3 class="h-md" id="connect-node-title">Connect Node</h3>
-        <p class="b-sm muted">Register a node directly or run the generated agent command on an AWS, Azure, GCP, or bare-metal host.</p>
+      <div class="modal-head">
+        <div>
+          <h3 class="h-md" id="connect-node-title">Connect Node</h3>
+          <p class="b-sm muted">Run one command on any Linux or macOS device to download and connect the agent, or pre-register a node directly.</p>
+        </div>
+        <button type="button" class="icon-btn" id="cn-close-btn" aria-label="Close">✕</button>
       </div>
-      <button type="button" class="icon-btn" id="cn-close-btn" aria-label="Close">✕</button>
-    </div>
 
     <div class="modal-body">
       <div class="form-grid">
@@ -316,7 +316,7 @@
 
       <div class="cmd-box">
         <div class="cmd-head">
-          <span class="caps muted">Run on target VM / server</span>
+          <span class="caps muted">One-line install &amp; connect (run on target device)</span>
           <button type="button" class="btn ghost" id="cn-copy-btn" style="height:26px;padding:0 10px;font-size:11px;">Copy</button>
         </div>
         <pre id="cn-command-preview"></pre>

@@ -144,6 +144,9 @@
     return fetchJSON("/v1/state")
       .then(function (data) {
         state.objects = data.objects || [];
+        if (data.control_url && !cnUrlEdited) {
+          $("cn-control-url").value = data.control_url;
+        }
         splitObjects();
         return fetchJSON("/v1/audit").then(function (audit) {
           var entries = audit.entries || [];
@@ -811,18 +814,23 @@
 
   var cnDialog = $("connect-node-dialog");
   var cnStatus = $("cn-status");
+  var cnUrlEdited = false;
 
   function cnCommandText() {
-    var nodeID = ($("cn-node-id").value || "<node-id>").trim();
+    var nodeID = ($("cn-node-id").value || "").trim();
     var provider = $("cn-provider").value || "aws";
     var runtime = $("cn-runtime").value || "docker";
     var token = ($("cn-token").value || "<join-token>").trim();
-    var ctrl = ($("cn-control-url").value || "http://127.0.0.1:8443").trim();
-    return "servez-agent --control-plane=" + ctrl +
-      " --token=" + token +
-      " --node-id=" + nodeID +
-      " --provider=" + provider +
-      " --runtime=" + runtime;
+    var ctrl = ($("cn-control-url").value || "http://127.0.0.1:8443").trim().replace(/\/+$/, "");
+    var params = [
+      "token=" + encodeURIComponent(token),
+      "provider=" + encodeURIComponent(provider),
+      "runtime=" + encodeURIComponent(runtime)
+    ];
+    if (nodeID) {
+      params.push("node_id=" + encodeURIComponent(nodeID));
+    }
+    return 'curl -fsSL "' + ctrl + '/v1/join.sh?' + params.join("&") + '" | sh';
   }
 
   function updateCnPreview() {
@@ -851,6 +859,8 @@
     }
     $("cn-node-id").focus();
   });
+
+  $("cn-control-url").addEventListener("input", function () { cnUrlEdited = true; });
 
   ["cn-node-id", "cn-provider", "cn-runtime", "cn-token", "cn-control-url"].forEach(function (id) {
     $(id).addEventListener("input", updateCnPreview);
